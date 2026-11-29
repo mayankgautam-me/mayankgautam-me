@@ -53,7 +53,7 @@ jobs:
     permissions:
       actions: read
       contents: write
-    uses: mayankgautam-me/ci-templates/.github/workflows/web-pages.yml@v1.8
+    uses: mayankgautam-me/ci-templates/.github/workflows/web-pages.yml@v1.14
     with:
       part: web
       part_dir: web
@@ -92,7 +92,7 @@ jobs:
     permissions:
       actions: read
       contents: write
-    uses: mayankgautam-me/ci-templates/.github/workflows/web-pages.yml@v1.8
+    uses: mayankgautam-me/ci-templates/.github/workflows/web-pages.yml@v1.14
     with:
       part: web
       part_dir: web
