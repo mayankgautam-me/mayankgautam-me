@@ -58,7 +58,7 @@ jobs:
     permissions:
       actions: read
       contents: write
-    uses: mayankgautam-me/ci-templates/.github/workflows/web-pages.yml@v1.14
+    uses: mayankgautam-me/ci-templates/.github/workflows/web-pages.yml@v1.22
     with:
       part: web
       part_dir: web
@@ -68,6 +68,22 @@ jobs:
       production_only: true
       deploy_staging: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     secrets:
-      SECRETS_DEPLOY_KEY: ${{ secrets.SECRETS_DEPLOY_KEY }}
-      SOPS_AGE_KEY: ${{ secrets.SOPS_AGE_KEY }}
+      SECRETS_DEPLOY_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.SECRETS_DEPLOY_KEY || '' }}
+      SOPS_AGE_KEY: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.SOPS_AGE_KEY || '' }}
 
+  all-checks:
+    if: always()
+    needs: [changes, web]
+    runs-on: ${{ vars.STD_RUNNER || 'ubuntu-24.04' }}
+    steps:
+      - name: Fail unless every part job passed or was skipped
+        env:
+          RESULT_CHANGES: ${{ needs.changes.result }}
+          RESULT_WEB: ${{ needs.web.result }}
+        run: |
+          set -euo pipefail
+          bad=0
+          check() { case $2 in failure | cancelled) echo "$1: $2" >&2; bad=1 ;; esac; }
+          check changes "$RESULT_CHANGES"
+          check web "$RESULT_WEB"
+          exit "$bad"

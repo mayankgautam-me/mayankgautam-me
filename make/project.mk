@@ -35,3 +35,6 @@ web_URL_production := https://mayankgautam.me
 # web is production-only (no staging): make web-deploy ENV=production CONFIRM=production deploys it
 # dev port of web: PORT_BASE + 0
 web_PORT_OFFSET := 0
+
+# The blog posts show other projects' commands: the audit does not check them against this one.
+HISTORY_DOCS := web/src/content/blog/

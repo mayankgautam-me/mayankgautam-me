@@ -1,4 +1,4 @@
-# project-standard v1.14 (managed: refresh with the project-standard skill, put project changes in make/local.mk)
+# project-standard v1.22 (managed: refresh with the project-standard skill, put project changes in make/local.mk)
 #
 # The stage commands, the same in every project. GNU make 3.81 compatible (macOS /usr/bin/make):
 # no .ONESHELL, .SHELLFLAGS, $(file), .RECIPEPREFIX, undefine, != or ::=.
@@ -188,6 +188,7 @@ STD_LIB := . $(STD_BIN)/lib.sh
 std_smoke_access = $(and $(filter staging production,$(ENV)),$(shell grep -qE '^CF_ACCESS_CLIENT_ID[[:space:]]' secrets.schema 2>/dev/null && echo yes))
 STD_SECRETS := bash $(STD_BIN)/secrets.sh
 STD_CF := bash $(STD_BIN)/cf.sh
+STD_LC := bash $(STD_BIN)/lc.sh
 # toolchain.sh: the usage record, the installed ledger, make teardown and make prune. Absolute, with the project root named,
 # because the kinds call it from inside a part's folder (since v17).
 STD_TC := STD_PROJECT_DIR="$(CURDIR)" bash $(CURDIR)/$(STD_BIN)/toolchain.sh
@@ -289,13 +290,55 @@ define std_extra
 STD_HELP += $(subst $(space),__SP__,$(3)|$(1)-$(2)|$(4))
 endef
 
+# --- platforms of an installed app (1.21) ------------------------------------------------------
+# An app part's commands per platform are <part>-<platform>-<verb>. <part>_PLATFORMS (make/project.mk) lists the ones the
+# app has; a kind sets its default with $(eval $(1)_PLATFORMS ?= ...), before it reads it, and declares each command with
+#   $(call std_platform,part,platform,verb,description,arguments)
+# which makes <part>-<platform>-<verb> run make <part>-<verb> with those arguments (over the ones typed). A command with a
+# recipe of its own uses std_platform_h (help and .PHONY only) and starts the recipe with $(call std_host,<platform>).
+# Whatever is typed after make (DEVICE= CHANNEL= CONFIRM=) reaches the inner make as typed.
+STD_PLATFORMS := macos ios android linux windows
+std_host = $(if $(filter macos ios,$(1)),test "$$(uname -s)" = Darwin || { echo "error $(1) needs a Mac" >&2; exit 1; };,$(if $(filter linux,$(1)),test "$$(uname -s)" = Linux || { echo "error linux is built and run on a Linux machine" >&2; exit 1; };,$(if $(filter windows,$(1)),case "$$(uname -s)" in (MINGW*|MSYS*|CYGWIN*) ;; (*) echo "error windows is built and run under Git Bash on Windows" >&2; exit 1;; esac;)))
+define std_platform_h
+$(call std_extra,$(1),$(2)-$(3),app,$(4))
+.PHONY: $(1)-$(2)-$(3)
+endef
+define std_platform
+$(call std_platform_h,$(1),$(2),$(3),$(4))
+$(1)-$(2)-$(3):
+	@$$(call std_host,$(2)) $$(MAKE) --no-print-directory $(1)-$(3) $(5)
+endef
+
+# --- running, installing and stopping an app (1.21) ---------------------------------------------
+# The dev process of a part, for <part>-stop. std_dev_record file: note the recipe's shell (its id and start time) in the
+# file before it execs the dev command, so the id stays the dev command's. std_dev_stop part,file,path: stop that process
+# and everything it started, and with a path every process whose command line starts with it. Never by app name, so an
+# installed copy of the app is left alone. An id that now belongs to another process (another start time) is ignored.
+std_dev_record = mkdir -p "$(dir $(1))" && { echo $$$$; ps -o lstart= -p $$$$ | tr -d ' '; } >"$(1)"
+std_dev_stop = root=""; start=""; if [ -f "$(2)" ]; then { read -r root; read -r start; } <"$(2)" || true; fi; \
+  [ -n "$$root" ] && [ -n "$$start" ] && [ "$$(ps -o lstart= -p "$$root" 2>/dev/null | tr -d ' ')" = "$$start" ] || root=""; \
+  pids=$$(ps -A -o pid= -o ppid= -o command= 2>/dev/null | awk -v root="$$root" -v pre="$(3)" '{ id = $$1; par[id] = $$2; ids[++n] = id; sub(/^ *[0-9]+ +[0-9]+ +/, ""); if (pre != "" && index($$0, pre) == 1) want[id] = 1 } END { if (root != "") want[root] = 1; do { more = 0; for (i = 1; i <= n; i++) if (!(ids[i] in want) && (par[ids[i]] in want)) { want[ids[i]] = 1; more = 1 } } while (more); for (i = 1; i <= n; i++) if (ids[i] in want) printf "%s ", ids[i] }'); \
+  rm -f "$(2)"; if [ -n "$$pids" ]; then kill $$pids 2>/dev/null || true; echo "$(1): stopped"; else echo "$(1): nothing is running"; fi
+# std_mode part : the shell variable mode from MODE= (default debug).
+std_mode = mode="$(or $(MODE),debug)"; case "$$mode" in (debug | profile | release) ;; (*) echo "$(1): MODE must be debug or profile or release" >&2; exit 1 ;; esac
+# std_mac_install part,folder : copy the .app in the shell variable app into the folder, over the one installed there.
+std_mac_install = [ -n "$$app" ] || { echo "$(1): no .app was built" >&2; exit 1; }; to="$(2)/$$(basename "$$app")"; rm -rf "$$to"; ditto "$$app" "$$to"; echo "$(1): installed $$to"
+# std_ios_boot name : boot the simulator of that name (or id) and open the Simulator app.
+std_ios_boot = xcrun simctl boot '$(1)' 2>/dev/null || true; open -a Simulator
+# std_android_boot part : start the virtual device DEVICE= names, else the first one, in the background.
+std_android_boot = emu=$$(command -v emulator || echo "$(STD_ANDROID_HOME)/emulator/emulator"); \
+  [ -x "$$emu" ] || { echo "$(1): no Android emulator: install the SDK package emulator" >&2; exit 1; }; \
+  avd="$(DEVICE)"; [ -n "$$avd" ] || avd=$$("$$emu" -list-avds | grep -v '^INFO' | sed -n 1p); \
+  [ -n "$$avd" ] || { echo "$(1): no virtual device: create one in Android Studio or with avdmanager" >&2; exit 1; }; \
+  nohup "$$emu" -avd "$$avd" >/dev/null 2>&1 & echo "$(1): starting the emulator $$avd"
+
 # std_h group,target,description : help entry for a root target.
 std_h = $(eval STD_HELP += $(subst $(space),__SP__,$(1)|$(2)|$(3)))
 
 # The parts a root verb applies to, in PARTS order, restricted by PART= and by STD_ONLY= (a list of part names: the
 # sub-makes of make deploy, so its check and build cover only the parts that deploy, 1.10).
 std_sel = $(filter $(if $(STD_ONLY),$(addsuffix -$(1),$(STD_ONLY)),%),$(if $(PART),$(filter $(PART)-$(1),$(STD_VERB_$(1))),$(STD_VERB_$(1))))
-# The names of the parts make deploy deploys (their kind has deploy: cloud-worker, web-pages, docker), restricted by PART=.
+# The names of the parts make deploy deploys (their kind has deploy: cloud-worker, web-pages, docker, laravel-go), restricted by PART=.
 std_deploy_parts = $(patsubst %-deploy,%,$(call std_sel,deploy))
 
 # A shell line that refuses with a message (exit 1).
@@ -311,6 +354,16 @@ std_production_guard = $(if $(filter production,$(ENV)),$(call std_confirm,produ
 # std_remote_guard part : for the targets that deploy: refuse ENV=local, and production without CONFIRM.
 std_remote_guard = { test "$(ENV)" != local || { echo "$(1): ENV=local is not deployed, use ENV=staging or ENV=production"; exit 1; }; } && $(std_production_guard)
 
+# std_channel part,channels : refuse unless CHANNEL=<one of channels> was typed on the make command line (1.21). Every
+# release that hands something to users starts with it, so CONFIRM alone, which scripts already pass, never publishes.
+std_channel = $(if $(and $(filter command line,$(origin CHANNEL)),$(filter 1,$(words $(CHANNEL))),$(filter $(2),$(CHANNEL))),true,$(call std_refuse,$(1)-release needs CHANNEL= on the make command line; one of: $(2)))
+
+# std_docker : shell text that ends the recipe's shell with a clear message when Docker is missing or off (1.21).
+std_docker = { command -v docker >/dev/null 2>&1 || { echo "error docker not found: install OrbStack (brew install --cask orbstack) or Docker Desktop" >&2; exit 1; }; docker info >/dev/null 2>&1 || { echo "error Docker is not running: open OrbStack (or Docker Desktop), wait until it is ready, then run this again" >&2; exit 1; }; }
+
+# std_docker_or part,message : for what has nothing to do when Docker is off (stop, clean): say so and end well (1.21).
+std_docker_or = { docker info >/dev/null 2>&1 || { echo "$(1): Docker is not running: $(2)"; exit 0; }; }
+
 # std_need VAR : refuse unless VAR was given.
 std_need = $(if $($(1)),true,$(call std_refuse,$(1)= is required))
 
@@ -323,7 +376,10 @@ define std_fan_loop
     $(MAKE) --no-print-directory $(3) "$$t" || { rc=$$?; [ "$(2)" = keep ] || exit "$$rc"; }; \
   done; exit "$$rc" )
 endef
-std_fan = $(if $(call std_sel,$(1)),$(call std_fan_loop,$(1),$(2),$(3)),$(STD_LIB); log_info "no part has '$(1)'")
+# A verb no part has fails (1.21): make stop that stops nothing must not look like it did. The verbs of STD_FAN_OPTIONAL are
+# the ones a whole project is always asked for, where a part with nothing to do is fine: they only say so.
+STD_FAN_OPTIONAL := doctor setup update check test build clean distclean format smoke version
+std_fan = $(if $(call std_sel,$(1)),$(call std_fan_loop,$(1),$(2),$(3)),$(STD_LIB); $(if $(filter $(1),$(STD_FAN_OPTIONAL)),log_info "no part has '$(1)'",log_err "no part has '$(1)': nothing was done"; exit 2))
 
 # The firmware verbs act on exactly one part.
 std_single = $(if $(call std_sel,$(1)),$(if $(word 2,$(call std_sel,$(1))),$(STD_LIB); log_err "several parts have '$(1)'; pick one with PART=<part> or run one of: $(call std_sel,$(1))"; exit 2,$(MAKE) --no-print-directory $(call std_sel,$(1))),$(STD_LIB); log_err "no part has '$(1)'"; exit 2)
@@ -338,6 +394,10 @@ std_cf_parts = $(if $(or $(PART),$(strip $(std_cf_dirs)),$(if $(std_ota_any),,x)
 
 # R2_UNBACKED=1 on the command line (not the environment) lets wipe/destroy go on although R2 objects are not in the backup.
 STD_R2_FLAG = $(if $(filter command line,$(origin R2_UNBACKED)),$(if $(filter 1,$(R2_UNBACKED)),--r2-unbacked))
+# BUCKET_UNBACKED=1, the same for a Laravel Cloud bucket and lc-destroy (1.18).
+STD_BUCKET_FLAG = $(if $(filter command line,$(origin BUCKET_UNBACKED)),$(if $(filter 1,$(BUCKET_UNBACKED)),--bucket-unbacked))
+# std_sq TEXT : TEXT as one single-quoted shell word, for a setting that is itself a command.
+std_sq = '$(subst ','\'',$(1))'
 
 # --- releases (release.sh) ---------------------------------------------------------------------
 # Every kind with a version calls $(call std_release,part,kind,dir,assets-helper,pre-steps) in its template. It
@@ -348,18 +408,27 @@ STD_R2_FLAG = $(if $(filter command line,$(origin R2_UNBACKED)),$(if $(filter 1,
 #                          by letter (B -> C, Z -> AA); VERSION=B sets a letter revision (tag <part>-vB)
 #   <part>-release-assets  runs <part>-<step> for each pre-step (unless NOBUILD=1), then the kind's assets helper, which
 #                          fills <dir>/release/<version>/ and writes SHA256SUMS (std_rel_begin ... std_rel_end). A kind
-#                          with no assets helper (cloud-worker, web-pages: what they release is the deploy) has no
+#                          with no assets helper (cloud-worker, web-pages, laravel-go, js: they release a deploy or nothing) has no
 #                          files: its Release carries the CHANGELOG notes only (release.sh create --notes-only)
 #   <part>-github-release  in the release workflow of tag <part>-v<version> (FORCE=1 outside CI): release-assets, then
 #                          create or update the GitHub Release (its files; the unlinked store bundles stay in the build
 #                          folder for the workflow to upload as artifacts). No CONFIRM: it publishes to the project's
 #                          own repo, not to production. From a Mac it also updates the latest Release.
+#                          Both need ENV=production for a firmware part (1.20, STD_RELEASE_ENV_<kind> below).
 #   <part>-release-latest  (since v20) copy the part's published Release (VERSION= or the current version) into the
 #                          Release "latest", which holds the newest files of every part and carries GitHub's Latest
 #                          badge; the release workflow's latest job runs it after the part's jobs
 # FORCE counts only from the command line.
 std_force = $(if $(and $(filter command line,$(origin FORCE)),$(filter 1,$(FORCE))),--force)
 STD_BUMP_ARGS = $(if $(LEVEL),--level "$(LEVEL)") $(if $(filter command line,$(origin VERSION)),--version "$(VERSION)") $(std_force)
+# A kind whose release files are a build for an ENV (the firmware kinds) sets STD_RELEASE_ENV_<kind> to the ENVs it may
+# make them from: production (1.20). Its release-assets and github-release then refuse any other ENV before they build
+# or package anything, so a development build (ENV=local, the default, which a project may give a debug console) never
+# reaches a GitHub Release. A kind that does not set it (apps, boards, cloud) releases with any ENV, as before.
+# $(call std_release_env,part,kind,target): that refusal as shell text, nothing for a kind without the setting. The case
+# patterns carry both parentheses, for make's parser.
+std_release_env = $(if $(strip $(STD_RELEASE_ENV_$(2))),case "$(ENV)" in ($(subst $(space),|,$(strip $(STD_RELEASE_ENV_$(2))))) ;; \
+  (*) printf 'error %s: its release files are a build for ENV=%s and this is ENV=%s (ENV is local unless given: a development build): run make %s ENV=%s\n' "$(1)" "$(subst $(space), or ,$(strip $(STD_RELEASE_ENV_$(2))))" "$(ENV)" "$(1)-$(3)" "$(firstword $(STD_RELEASE_ENV_$(2)))" >&2; exit 1;; esac;)
 
 # Shell text for an assets helper (expanded when the recipe runs; `$$` for the shell, no `#`):
 # std_rel_begin part,kind,dir sets ver and out (an empty <dir>/release/<ver>) and defines
@@ -385,12 +454,13 @@ std_rel_end_plat = $(STD_RELEASE_ABS) sums --dir "$$out" --platform "$$plat"
 # The release workflow's release: gate (exit 3: another part's tag, nothing to do), assets, then the GitHub Release.
 # The unlinked files (*.aab, *-mapping.txt) stay in the build folder; release.sh create names each one on its
 # "unlinked:" line, and release.yml uploads them with actions/upload-artifact (retention 7 days).
-# A kind with no assets helper (the 4th argument empty) makes a Release with the notes only.
+# A kind with no assets helper (the 4th argument empty) makes a Release with the notes only. A firmware kind's ENV is
+# checked after the gate (another part's tag still does nothing) and before release-assets (std_release_env).
 std_github_release = set -euo pipefail; \
   ver=$$($(STD_RELEASE) version --part $(1) --kind $(2) --part-dir $(3)); \
   rc=0; $(STD_RELEASE) gate --part $(1) --version "$$ver" $(std_force) || rc=$$?; \
   if [ "$$rc" -eq 3 ]; then exit 0; elif [ "$$rc" -ne 0 ]; then exit "$$rc"; fi; \
-  $(if $(4),$(MAKE) --no-print-directory $(1)-release-assets;) \
+  $(if $(4),$(call std_release_env,$(1),$(2),github-release) $(MAKE) --no-print-directory $(1)-release-assets;) \
   $(STD_RELEASE) create --part $(1) --kind $(2) --project "$(PROJECT)" --version "$$ver" \
     $(if $(4),--dir "$(3)/release/$$ver",--notes-only) --part-dir $(3) --build-note-file "$(3)/release/$$ver.build-note"
 
@@ -404,7 +474,7 @@ $(call std_extra,$(1),release-latest,release,Copy the files of the $(1) Release 
 $(1)-bump:
 	@$$(STD_RELEASE) bump --part $(1) --kind $(2) --part-dir $(3) $$(STD_BUMP_ARGS)
 $(1)-release-assets:
-	@$(if $(4),$$(call std_refuse_unstarted,$(1),$(3),release) set -euo pipefail; $$(if $$(NOBUILD),,$(if $(5),$$(MAKE) --no-print-directory $(addprefix $(1)-,$(5));)) $$(call $(4),$(1),$(3)),echo "$(1): no release files: its GitHub Release carries the CHANGELOG notes only")
+	@$(if $(4),$$(call std_refuse_unstarted,$(1),$(3),release) set -euo pipefail; $$(call std_release_env,$(1),$(2),release-assets) $$(if $$(NOBUILD),,$(if $(5),$(MAKE) --no-print-directory $(addprefix $(1)-,$(5));)) $$(call $(4),$(1),$(3)),echo "$(1): no release files: its GitHub Release carries the CHANGELOG notes only")
 $(1)-github-release:
 	@$$(call std_github_release,$(1),$(2),$(3),$(4))
 $(1)-release-latest:
@@ -452,13 +522,53 @@ endef
 # files is newer than it, else exits 1. A missing input does not count.
 std_fresh = d="$(1)"; for s in $(2); do [ -f "$$d/$$s" ] || continue; fresh=1; \
   for i in $(3); do if [ "$$d/$$i" -nt "$$d/$$s" ]; then fresh=; fi; done; [ -z "$$fresh" ] || exit 0; done; exit 1
-# A part with a package.json (cloud-worker, web-pages, app-tauri) is ready when node_modules was installed after the last
-# change to package.json and its lockfile: the stamp its setup leaves (node_modules/.std-setup), or the one npm or pnpm
-# writes itself (an install by hand counts too). No package.json: nothing to install, ready.
-std_node_ready = [ -f "$(2)/package.json" ] || exit 0; \
-  $(call std_fresh,$(2),node_modules/.std-setup node_modules/.package-lock.json node_modules/.modules.yaml,package.json package-lock.json pnpm-lock.yaml)
-# The setup line of those parts, run in the part's folder: install, then leave the stamp.
-STD_NODE_SETUP := { if [ -f package-lock.json ]; then npm ci; else pnpm install; fi; } && mkdir -p node_modules && touch node_modules/.std-setup
+
+# make -n runs every recipe line that spells out $(MAKE), all of it. A line that also does something itself uses this name (in a
+# kind's template, $(MAKE) expanded when the template is read), so a dry run stays one (1.17).
+STD_SUBMAKE = $(MAKE)
+
+# --- JavaScript packages (npm, pnpm, Bun) ------------------------------------------------------
+# The package manager comes from the lockfile: package-lock.json is npm, pnpm-lock.yaml pnpm, bun.lock (or bun.lockb) Bun.
+# The lockfile is the part's own or, for a member of a workspace (1.17: the root package.json has "workspaces", or there
+# is a pnpm-workspace.yaml), the one at the project root. One install at the root then serves every member, whose folder
+# holds no lockfile. With no lockfile anywhere it is Bun when mise.toml pins Bun and not pnpm (a new js or app-electron
+# project), else pnpm for the install and npx for the commands, as before 1.17.
+# These take the part's folder and are expanded when a recipe runs, so a lockfile added later counts.
+STD_NODE_LOCKS := package-lock.json pnpm-lock.yaml bun.lock bun.lockb
+STD_NODE_WS := $(if $(or $(wildcard pnpm-workspace.yaml),$(if $(wildcard package.json),$(shell grep -l '"workspaces"' package.json 2>/dev/null))),1)
+STD_NODE_NEW := $(if $(and $(wildcard mise.toml),$(shell grep -E '^[[:space:]]*bun[[:space:]]*=' mise.toml),$(if $(shell grep -E '^[[:space:]]*pnpm[[:space:]]*=' mise.toml),,x)),bun)
+std_node_locks_in = $(notdir $(wildcard $(addprefix $(1)/,$(STD_NODE_LOCKS))))
+# std_node_dir: where the part's packages are installed: its folder, or . for a workspace member.
+std_node_dir = $(if $(call std_node_locks_in,$(1)),$(1),$(if $(and $(STD_NODE_WS),$(call std_node_locks_in,.)),.,$(1)))
+std_node_locks = $(call std_node_locks_in,$(call std_node_dir,$(1)))
+# std_node_pm: npm, pnpm or bun. std_node_exec: the prefix that runs a package's binary from the part's folder and never
+# downloads one. std_node_run: the one that runs a script of its package.json; npm wants -- (std_node_sep) before the
+# arguments of that script, pnpm and Bun hand them on as they are.
+std_node_pm = $(if $(filter pnpm-lock.yaml,$(call std_node_locks,$(1))),pnpm,$(if $(filter package-lock.json,$(call std_node_locks,$(1))),npm,$(if $(filter bun.lock bun.lockb,$(call std_node_locks,$(1))),bun,$(or $(STD_NODE_NEW),npm))))
+std_node_exec = $(if $(filter pnpm,$(call std_node_pm,$(1))),pnpm exec,$(if $(filter bun,$(call std_node_pm,$(1))),bunx --no-install,npx --no-install))
+std_node_run = $(call std_node_pm,$(1)) run
+std_node_sep = $(if $(filter npm,$(call std_node_pm,$(1))),--)
+# std_node_has dir,script: shell test, true when the package.json of dir has that script (node reads it: every package
+# manager here needs it). It ends the recipe when that cannot be told (no node, a broken package.json): "no such script"
+# would let a check or a build pass that never ran.
+std_node_has = { node -e 'const s = require(process.argv[1]).scripts || {}; process.exit(s[process.argv[2]] ? 0 : 3)' "$(CURDIR)/$(1)/package.json" "$(2)"; case $$? in 0) true ;; 3) false ;; *) echo "cannot read the scripts of $(1)/package.json: is node installed (mise install), and the file there and valid?" >&2; exit 1 ;; esac; }
+# std_node_bin dir,name: the path of a package's binary for a recipe that runs at the project root: in the part's own
+# node_modules, else (a workspace hoists it) in the project root's.
+std_node_bin = $(if $(filter .,$(call std_node_dir,$(1))),"$$(if [ -x "$(CURDIR)/$(1)/node_modules/.bin/$(2)" ]; then echo "$(CURDIR)/$(1)"; else echo "$(CURDIR)"; fi)/node_modules/.bin/$(2)","$(CURDIR)/$(1)/node_modules/.bin/$(2)")
+# std_node_ready part,dir: the part is ready when its packages were installed after the last change to its package.json
+# and the lockfile (a workspace member: also the root package.json): the stamp its setup leaves (node_modules/.std-setup),
+# or the one npm or pnpm writes itself (an install by hand counts too; not in a workspace, whose root stamp says nothing of
+# a member's own node_modules). No package.json: nothing to install, ready.
+std_node_fresh = $(call std_fresh,$(call std_node_dir,$(1)),node_modules/.std-setup $(if $(filter .,$(call std_node_dir,$(1))),,node_modules/.package-lock.json node_modules/.modules.yaml),package.json $(STD_NODE_LOCKS) $(if $(filter .,$(call std_node_dir,$(1))),$(1)/package.json))
+std_node_ready = [ -f "$(2)/package.json" ] || exit 0; $(call std_node_fresh,$(2))
+# std_node_setup dir: the install and its stamp, in a subshell of its own, for a recipe that runs at the project root. A
+# workspace member whose root install is newer than every input is left alone: the setup of each member would repeat it.
+std_node_install = $(if $(filter package-lock.json,$(call std_node_locks,$(1))),npm ci,$(if $(filter bun.lock bun.lockb,$(call std_node_locks,$(1))),bun install --frozen-lockfile,$(if $(filter bun,$(call std_node_pm,$(1))),bun install,pnpm install)))
+std_node_setup = if [ ! -f "$(CURDIR)/$(1)/package.json" ]; then echo "$(1): no package.json yet, no packages to install"; else $(if $(filter .,$(call std_node_dir,$(1))),if ( $(call std_node_fresh,$(1)) ); then echo "$(1): the workspace's packages are up to date"; else )( cd "$(CURDIR)/$(call std_node_dir,$(1))" && $(call std_node_install,$(1)) && mkdir -p node_modules && touch node_modules/.std-setup )$(if $(filter .,$(call std_node_dir,$(1))),; fi); fi
+# std_node_distclean dir: a member's node_modules holds links the root install made, so the root's stamp goes too and the next
+# setup installs again.
+std_node_distclean = rm -rf "$(CURDIR)/$(1)/node_modules"$(if $(filter .,$(call std_node_dir,$(1))), && rm -f "$(CURDIR)/node_modules/.std-setup")
+# --- end of JavaScript packages ---
 
 # --- help registration (root commands come first inside each group) -----------------------------
 
@@ -469,7 +579,7 @@ $(call std_h,setup,update,Bump the pinned SDKs and tools on purpose; then run se
 $(call std_h,setup,hooks,Install the pre-commit hook: gitleaks; LFS check; large files over 5 MB)
 $(call std_h,setup,teardown,Undo setup for this project: lists with sizes; CONFIRM=teardown removes its folders and record and the shared tools no other project records; Homebrew stays)
 $(call std_h,setup,prune,Machine wide: lists with sizes; CONFIRM=prune removes shared tools and SDKs no project records; stale records; the pnpm store)
-$(call std_h,dev,dev,Start the whole local stack (dev-<part> style: PART=<part>))
+$(call std_h,dev,dev,Start every part together with its name before each line (PART=<part> for one; DEV_PARTS in make/project.mk picks them))
 $(call std_h,dev,stop,Stop what dev started)
 $(call std_h,dev,status,Show what is running and the state of local data)
 $(call std_h,dev,logs,Follow the logs of the running parts)
@@ -495,6 +605,15 @@ $(call std_h,cloudflare,cf-secrets,Push the cf secrets with wrangler secret bulk
 $(call std_h,cloudflare,cf-backup,Encrypted backup of D1 and of every KV key with its value into the Backups folder (R2: info only; Durable Objects: not backed up))
 $(call std_h,cloudflare,cf-wipe,Back up; then delete the data and keep the resources (needs CONFIRM=<env>; R2 needs R2_UNBACKED=1))
 $(call std_h,cloudflare,cf-destroy,Back up; then delete the resources of ENV (needs CONFIRM=<env>; R2 needs R2_UNBACKED=1))
+$(call std_h,laravel-cloud,lc-login,Verify the project API token and store it for staging and production (no ENV needed))
+$(call std_h,laravel-cloud,lc-logout,Remove the token from staging and production and say where to delete it)
+$(call std_h,laravel-cloud,lc-whoami,Try the stored token and list the applications it reaches)
+$(call std_h,laravel-cloud,lc-status,The services locally or the environment of ENV on Laravel Cloud: branch; URL; the commit it runs)
+$(call std_h,laravel-cloud,lc-secrets,Set the variables secrets.schema marks for lc in ENV (ROTATE=NAME for one new value); deploy to use them)
+$(call std_h,laravel-cloud,lc-provision,Show what ENV is missing on Laravel Cloud then ask and create it (database; bucket; application; environment; queue; scheduler; domains; email))
+$(call std_h,laravel-cloud,lc-backup,Snapshot the database cluster of ENV (kept on Laravel Cloud; object storage is not in it))
+$(call std_h,laravel-cloud,lc-wipe,Staging only: copy the database to this Mac; then rebuild it empty (needs CONFIRM=staging))
+$(call std_h,laravel-cloud,lc-destroy,Copy the database to this Mac; then delete what ENV has there (needs CONFIRM=<env>; a bucket needs BUCKET_UNBACKED=1))
 $(call std_h,secrets,secrets-init,Create this project's secrets from secrets.schema (GEN=1 generates values))
 $(call std_h,secrets,secrets-set,Set one value: NAME=<name> ENV=<env>; hidden prompt)
 $(call std_h,secrets,secrets-import,Import a key file (NAME= FILE=) or a dotenv file (FILE= ENV=); FORCE=1 replaces what exists)
@@ -502,7 +621,7 @@ $(call std_h,secrets,secrets-edit,Edit the values of ENV=local or common in sops
 $(call std_h,secrets,secrets-list,Names; environments and users; no values)
 $(call std_h,secrets,secrets-check,Missing names; wrong recipients; tracked secret files; gitleaks)
 $(call std_h,secrets,secrets-keygen,Generate a signing key into the secrets: NAME=<name> TYPE=<type>)
-$(call std_h,secrets,secrets-rotate,New value for NAME= in ENV=; then push it with cf-secrets)
+$(call std_h,secrets,secrets-rotate,New value for NAME= in ENV=; then push it with cf-secrets or lc-secrets)
 $(call std_h,secrets,secrets-ci,Create the CI key and store it as the GitHub Actions secret SOPS_AGE_KEY of the project repo)
 $(call std_h,secrets,secrets-enroll,New Mac: clone the secrets repo and create this Mac's identities)
 $(call std_h,secrets,secrets-recovery,Create the offline recovery key (shown once; FORCE=1 replaces it))
@@ -556,18 +675,27 @@ $(error PART=$(PART) is not a part; the parts are: $(STD_PART_NAMES))
 endif
 endif
 
+# An app's platform commands and a device's commands are <part>-<platform>-<verb> and <part>-device-<verb>, so no part may be
+# named so that two commands would be the same one (1.21).
+$(foreach p,$(STD_PART_NAMES),$(foreach q,$(STD_PLATFORMS) device,$(if $(filter $(p)-$(q),$(STD_PART_NAMES)),$(error parts '$(p)' and '$(p)-$(q)' clash: $(p)-$(q)-<verb> is a command of $(p); rename one))))
+# Only for an app: a docker or a go part uses <part>_PLATFORMS for what it builds for, such as linux/amd64.
+$(foreach e,$(PARTS),$(if $(filter app-%,$(call std_kind,$(e))),$(foreach q,$($(call std_name,$(e))_PLATFORMS),$(if $(filter $(q),$(STD_PLATFORMS)),,$(error $(call std_name,$(e))_PLATFORMS: '$(q)' is not one of $(STD_PLATFORMS))))))
+
 # The folders of a part that its distclean (or clean, for a kind without distclean) removes, per kind: what make teardown lists
 # with their sizes (since v17). It mirrors the recipes in make/kinds/<kind>.mk, which do the removing.
 STD_DIRS_app-android := .gradle app/build
+STD_DIRS_app-electron := node_modules dist out
 STD_DIRS_app-flutter := .dart_tool build
 STD_DIRS_app-tauri := node_modules dist dist-release dist-linux src-tauri/target
-STD_DIRS_app-xcode := build
+STD_DIRS_app-xcode := build DerivedData
 STD_DIRS_arm-gcc := build
 STD_DIRS_circuitpython := build
 STD_DIRS_cloud-worker := node_modules dist
 STD_DIRS_espidf := build managed_components
 STD_DIRS_go := bin dist
 STD_DIRS_hardware := outputs
+STD_DIRS_js := node_modules dist
+STD_DIRS_laravel-go := bin
 STD_DIRS_mechanical := outputs
 STD_DIRS_pio := .pio build .platformio
 STD_DIRS_python := .venv dist build .pytest_cache .ruff_cache
@@ -581,7 +709,9 @@ std_part_dirs = $(foreach d,$(STD_DIRS_$(call std_kind,$(1))) release $(if $(fil
 # release/ (every part: make <part>-release-assets) and production/ (hardware, altium: fab zips) are local copies of what
 # each GitHub Release keeps; no distclean removes them, so teardown does, after the distcleans.
 STD_TEARDOWN_RELEASE_DIRS = $(foreach p,$(PARTS),$(call std_dir,$(p))/release $(if $(filter hardware altium,$(call std_kind,$(p))),$(call std_dir,$(p))/production))
-STD_TEARDOWN_DIRS = $(foreach p,$(PARTS),$(call std_part_dirs,$(p)))
+# a workspace's packages are installed at the project root (1.17): the root distclean removes them, after the parts'
+STD_WS_MODULES := $(if $(STD_NODE_WS),node_modules)
+STD_TEARDOWN_DIRS = $(foreach p,$(PARTS),$(call std_part_dirs,$(p))) $(STD_WS_MODULES)
 # the clean of each part whose kind has no distclean; not altium's (it would remove the OutJob's outputs/)
 std_teardown_clean_only = $(foreach p,$(PARTS),$(if $(filter altium,$(call std_kind,$(p))),,$(if $(filter $(call std_name,$(p))-distclean,$(STD_VERB_distclean)),,$(filter $(call std_name,$(p))-clean,$(STD_VERB_clean)))))
 
@@ -603,13 +733,15 @@ $(foreach p,$(PARTS),$(eval $(call kind_$(call std_kind,$(p)),$(call std_name,$(
 #   any other root verb      listed when a part has that verb (STD_VERB_<verb>: deploy, promote, flash, release...);
 #   everything else          listed (secrets, ci, and every part's own entries).
 STD_HELP_ALWAYS := help doctor setup update hooks build clean distclean check format
-STD_HELP_NEEDS := cloud res worker
+STD_HELP_NEEDS := cloud res worker laravel
 STD_HELP_NEED_cloud := cf-login cf-logout cf-whoami cf-token-check
 STD_HELP_KINDS_cloud := cloud-worker web-pages
 STD_HELP_NEED_res := cf-provision cf-status
 STD_HELP_KINDS_res := cloud-worker
 STD_HELP_NEED_worker := cf-migrate cf-migrate-list cf-seed cf-secrets cf-backup cf-wipe cf-destroy
 STD_HELP_KINDS_worker := cloud-worker
+STD_HELP_NEED_laravel := lc-login lc-logout lc-whoami lc-provision lc-status lc-secrets lc-backup lc-wipe lc-destroy
+STD_HELP_KINDS_laravel := laravel-go
 std_help_need = $(firstword $(foreach n,$(STD_HELP_NEEDS),$(if $(filter $(1),$(STD_HELP_NEED_$(n))),$(n))))
 # an OTA bucket set for the project or a part (the firmware and app kinds default <part>_OTA_BUCKET to OTA_BUCKET)
 std_ota_any = $(strip $(OTA_BUCKET) $(foreach p,$(STD_PART_NAMES),$($(p)_OTA_BUCKET)))
@@ -641,7 +773,7 @@ setup:
 	@$(call std_fan,setup)
 	@$(STD_LIB); \
 	if git rev-parse --git-dir >/dev/null 2>&1; then \
-	  $(MAKE) --no-print-directory hooks; \
+	  $(STD_SUBMAKE) --no-print-directory hooks; \
 	  if command -v git-lfs >/dev/null 2>&1; then git lfs install --local >/dev/null; else log_warn "git-lfs not found (brew install git-lfs)"; fi; \
 	fi
 	@$(if $(PART),true,$(STD_TC) record-commit)
@@ -661,15 +793,18 @@ hooks:
 # distclean. It is not a command: teardown runs it.
 .PHONY: teardown prune std-teardown-clean
 teardown:
-	@$(if $(CONFIRM),$(call std_confirm,teardown) && )$(STD_TC) teardown $(if $(CONFIRM),--remove )--dirs "$(STD_TEARDOWN_DIRS)" --brewfile Brewfile --clean-cmd '$(MAKE) --no-print-directory std-teardown-clean'
+	@$(if $(CONFIRM),$(call std_confirm,teardown) && )$(STD_TC) teardown $(if $(CONFIRM),--remove )--dirs "$(STD_TEARDOWN_DIRS)" --brewfile Brewfile --clean-cmd '$(STD_SUBMAKE) --no-print-directory std-teardown-clean'
 prune:
 	@$(if $(CONFIRM),$(call std_confirm,prune) && )$(STD_TC) prune $(if $(CONFIRM),--remove)
 std-teardown-clean:
-	@rc=0; $(if $(STD_VERB_distclean),$(call std_fan,distclean,keep) || rc=1;) for t in $(std_teardown_clean_only); do $(MAKE) --no-print-directory $$t || rc=1; done; for d in $(STD_TEARDOWN_RELEASE_DIRS); do rm -rf "$(CURDIR)/$$d" || rc=1; done; exit $$rc
+	@rc=0; $(if $(STD_VERB_distclean),$(call std_fan,distclean,keep) || rc=1;) for t in $(std_teardown_clean_only); do $(MAKE) --no-print-directory $$t || rc=1; done; for d in $(STD_TEARDOWN_RELEASE_DIRS) $(STD_WS_MODULES); do rm -rf "$(CURDIR)/$$d" || rc=1; done; exit $$rc
 
+# dev runs its parts at the same time (1.21, make/bin/dev.sh). DEV_PARTS names them; unset, it is every part with a dev
+# command. One part runs as it is, with the terminal its own.
 .PHONY: dev stop status logs
+std_dev = $(if $(and $(DEV_PARTS),$(if $(PART),,x)),$(filter $(addsuffix -dev,$(DEV_PARTS)),$(call std_sel,dev)),$(call std_sel,dev))
 dev:
-	@$(call std_fan,dev)
+	@$(if $(word 2,$(std_dev)),MAKE="$(STD_SUBMAKE)" bash $(STD_BIN)/dev.sh $(std_dev),$(if $(std_dev),$(STD_SUBMAKE) --no-print-directory $(std_dev),$(call std_fan,dev)))
 stop:
 	@$(call std_fan,stop,keep)
 status:
@@ -688,6 +823,7 @@ clean:
 	@$(call std_fan,clean)
 distclean:
 	@$(call std_fan,distclean)
+	@$(if $(and $(STD_WS_MODULES),$(if $(PART),,x)),rm -rf ./node_modules,true)
 
 .PHONY: check test test-e2e test-device format
 check:
@@ -777,6 +913,30 @@ cf-wipe:
 cf-destroy:
 	@$(call std_confirm,$(ENV)) && $(call std_cf_each,destroy,$(STD_R2_FLAG))
 
+# Laravel Cloud (lc.sh, 1.17): the project's one token, and for every part that deploys there (kind laravel-go) its own
+# <part>-status, <part>-secrets, <part>-backup, <part>-provision, <part>-wipe and <part>-destroy (the last three 1.18). The deploy commands are the same as for every other part.
+.PHONY: lc-login lc-logout lc-whoami lc-provision lc-status lc-secrets lc-backup lc-wipe lc-destroy
+std_lcl_parts = $(foreach p,$(PARTS),$(if $(and $(filter laravel-go,$(call std_kind,$(p))),$(if $(PART),$(filter $(PART),$(call std_name,$(p))),x)),$(call std_name,$(p))))
+std_lcl_each = $(if $(strip $(std_lcl_parts)),for p in $(std_lcl_parts); do $(MAKE) --no-print-directory "$$p-$(1)" || exit $$?; done,$(STD_LIB); log_info "no laravel-go part$(if $(PART), named $(PART))")
+lc-login:
+	@$(STD_LC) login --project "$(PROJECT)"
+lc-logout:
+	@$(call std_production_guard) && $(STD_LC) logout --project "$(PROJECT)"
+lc-whoami:
+	@$(STD_LC) whoami --project "$(PROJECT)" --env "$(ENV)"
+lc-status:
+	@$(call std_lcl_each,status)
+lc-secrets:
+	@$(call std_production_guard) && $(if $(and $(ROTATE),$(word 2,$(std_lcl_parts))),$(STD_SUBMAKE) --no-print-directory $(firstword $(std_lcl_parts))-secrets && for p in $(wordlist 2,99,$(std_lcl_parts)); do $(STD_SUBMAKE) --no-print-directory "$$p-secrets" ROTATE= || exit $$?; done,$(call std_lcl_each,secrets))
+lc-backup:
+	@$(call std_lcl_each,backup)
+lc-provision:
+	@$(call std_production_guard) && { $(call std_lcl_each,provision); }
+lc-wipe:
+	@test "$(ENV)" = staging || { echo "lc-wipe is for ENV=staging only"; exit 1; }; $(call std_confirm,staging) && { $(call std_lcl_each,wipe); }
+lc-destroy:
+	@$(call std_confirm,$(ENV)) && { $(call std_lcl_each,destroy); }
+
 # Secrets (secrets.sh; values never go through make)
 .PHONY: secrets-init secrets-set secrets-import secrets-edit secrets-list secrets-check secrets-keygen secrets-rotate
 .PHONY: secrets-ci secrets-enroll secrets-recovery secrets-add-machine secrets-remove-machine secrets-sync secrets-doctor
@@ -845,7 +1005,7 @@ ci-setup:
 	repo="$$owner/$(PROJECT)"; \
 	gh repo view "$$repo" >/dev/null 2>&1 || die "no GitHub repository $$repo: create it first (gh repo create $$repo --private --description \"...\")"; \
 	command -v ssh-keygen >/dev/null 2>&1 || die "ssh-keygen not found"; \
-	$(MAKE) --no-print-directory secrets-ci || exit 1; \
+	$(STD_SUBMAKE) --no-print-directory secrets-ci || exit 1; \
 	mkdir -p "$$HOME/.ssh" && chmod 700 "$$HOME/.ssh"; \
 	deploy_key() { \
 	  f="$$HOME/.ssh/$(PROJECT)-ci-$$1"; \
@@ -934,8 +1094,7 @@ CI_LOCAL_WORKFLOW ?= checks.yml
 ci-local:
 	@$(STD_LIB); \
 	command -v act >/dev/null 2>&1 || die "act not found (brew install act, or make setup)"; \
-	command -v docker >/dev/null 2>&1 || die "docker not found: make ci-local runs the job in a container (Docker Desktop or colima)"; \
-	docker info >/dev/null 2>&1 || die "the Docker daemon is not running: start Docker Desktop (or colima start)"; \
+	$(std_docker); \
 	[ "$$(git rev-parse --git-dir 2>/dev/null)" = "$$(git rev-parse --git-common-dir 2>/dev/null)" ] || die "this is a git worktree: its .git points outside the folder, so git inside the job's container fails; run make ci-local from a normal clone"; \
 	wf=".github/workflows/$(CI_LOCAL_WORKFLOW)"; \
 	[ -f "$$wf" ] || die "no $$wf (CI_LOCAL_WORKFLOW names the workflow file)"; \

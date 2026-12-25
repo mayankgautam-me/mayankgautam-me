@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# project-standard v1.14 (managed: refresh with the project-standard skill, put project changes in make/local.mk)
+# project-standard v1.22 (managed: refresh with the project-standard skill, put project changes in make/local.mk)
 #
 # secrets.sh: the secrets engine. One private git repo per GitHub owner (SECRETS_DIR, cloned from SECRETS_REMOTE;
 # make/common.mk picks the project's) holds the secrets of that owner's projects, encrypted with sops + age. Values reach processes through the environment only; nothing is ever
@@ -214,7 +214,11 @@ commit_push() {
     git_s -c "core.hooksPath=$SECRETS_DIR/.git/hooks" ${extra[@]+"${extra[@]}"} commit -q -m "$1"
   fi
   if [ -n "$(git_s remote)" ]; then
-    GIT_TERMINAL_PROMPT=0 git_s push -q origin HEAD 2>/dev/null || log_warn "could not push the secrets repo; run it again when online"
+    if GIT_TERMINAL_PROMPT=0 git_s push -q origin HEAD 2>/dev/null; then
+      [ "${STD_OWNER_FROM:-}" != bootstrap ] || log_ok "GitHub has the current secrets commit"
+    else
+      log_warn "Changes are local. Push to GitHub failed."
+    fi
   fi
 }
 
@@ -235,7 +239,7 @@ sync_secrets() {
 repo_hook_body() {
   cat <<'HOOK'
 #!/usr/bin/env bash
-# project-standard v1.14 secrets-repo pre-commit hook: refuses anything that is not SOPS-encrypted
+# project-standard v1.22 secrets-repo pre-commit hook: refuses anything that is not SOPS-encrypted
 set -euo pipefail
 bad=0
 while IFS= read -r -d '' f; do
@@ -243,7 +247,7 @@ while IFS= read -r -d '' f; do
     recipients/*.txt)
       # never `producer | grep -q` under pipefail: grep stops at the first match, the producer can die of SIGPIPE
       # and the pipeline then counts as no match. grep -c reads all its input (1.11).
-      if [ "$(git show ":$f" | grep -c -i -E 'age-secret-key-1|age-plugin-[a-z]*-1' || true)" != 0 ]; then
+      if [ "$(git show ":$f" | grep -c -i -E 'age-secret-key-(pq-)?1|age-plugin-[a-z]*-1' || true)" != 0 ]; then
         echo "secrets pre-commit: $f holds a private key; recipients/ takes public keys only" >&2
         bad=1
       fi
@@ -329,7 +333,7 @@ seed_recipients() {
   for f in "$src"/recipients/se/*.txt "$src"/recipients/dev/*.txt "$src/recipients/recovery.txt"; do
     [ -f "$f" ] || continue
     rel="${f#"$src"/}"
-    if grep -q -i -E 'age-secret-key-1|age-plugin-[a-z]*-1' "$f"; then
+    if grep -q -i -E 'age-secret-key-(pq-)?1|age-plugin-[a-z]*-1' "$f"; then
       log_warn "skipped $rel: it holds a private key; recipients take public keys only"
       continue
     fi
@@ -589,7 +593,7 @@ is_blocked_var() {
     PATH | HOME | SHELL | IFS | USER | PWD | TMPDIR | BASH_ENV | ENV | PS4 | SHELLOPTS | BASHOPTS | PROMPT_COMMAND) return 0 ;;
     LD_* | DYLD_* | GIT_* | SSH_* | SOPS_* | STD_* | PYTHON* | NODE_OPTIONS | NODE_PATH | NODE_EXTRA_CA_CERTS) return 0 ;;
     npm_config_* | NPM_CONFIG_* | PERL5OPT | PERL5LIB | RUBYOPT | RUBYLIB | GOFLAGS | CURL_CA_BUNDLE | SSL_CERT_FILE | SSL_CERT_DIR) return 0 ;;
-    MAKEFLAGS | MAKELEVEL | MAKEOVERRIDES | MFLAGS | CONFIRM | CF_SH_INNER | CF_API_BASE | CLOUDFLARE_API_BASE* | CLOUDFLARE_INCLUDE_PROCESS_ENV) return 0 ;;
+    MAKEFLAGS | MAKELEVEL | MAKEOVERRIDES | MFLAGS | CONFIRM | CF_SH_INNER | LC_SH_INNER | CLOUD_BASE_URL | CF_API_BASE | CLOUDFLARE_API_BASE* | CLOUDFLARE_INCLUDE_PROCESS_ENV) return 0 ;;
     PROJECT | PORT_BASE | SECRETS_DIR | SECRETS_DEFAULT_DIR | SECRETS_REMOTE | SECRETS_SCHEMA | CI | GITHUB_ACTIONS | GITHUB_REF_NAME | GITHUB_REF_TYPE) return 0 ;;
   esac
   return 1
@@ -687,8 +691,26 @@ cmd_exec() {
     done
     export_dotenv "$text" "$allowed"
   fi
-  unset text out SOPS_AGE_KEY SOPS_AGE_KEY_FILE _DEV_KEY CI_KEY
+  unset text out SOPS_AGE_KEY SOPS_AGE_KEY_FILE _DEV_KEY
+  # exec ... -- secrets.sh with-file NAME -- cmd: the second secrets.sh decrypts too, so it alone still gets the CI key
+  # (1.17; before, such a build could not decrypt its key file in CI). It removes the key again for the command it runs.
+  if [ -n "$CI_KEY" ] && nested_with_file; then export SOPS_AGE_KEY="$CI_KEY"; fi
+  unset CI_KEY
   exec "${REST[@]}"
+}
+
+# nested_with_file   the command after -- is this same script's with-file: first, or after `bash` or `env NAME=value ...`.
+nested_with_file() {
+  local i=0 a
+  while [ "$i" -lt "${#REST[@]}" ]; do
+    a="${REST[$i]}"
+    case "$a" in
+      bash | env | [A-Za-z_]*=*) i=$((i + 1)) ;;
+      */secrets.sh) [ "${a##*/}" = secrets.sh ] && [ "$a" -ef "$0" ] && [ "${REST[$((i + 1))]:-}" = with-file ]; return ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
 }
 
 cmd_with_file() {
@@ -1167,11 +1189,15 @@ cmd_enroll() {
   printf '%s\n' "$dev_pub" >"$SECRETS_DIR/recipients/dev/$host.txt"
   if [ -z "$(all_sops_files)" ]; then gen_sops_yaml; fi
   commit_push "enroll $host"
-  log_ok "enrolled $host"
+  log_ok "Public keys registered for $host"
   if [ "$(find "$SECRETS_DIR/recipients/se" -name '*.txt' | wc -l | tr -d ' ')" -le 1 ]; then
     log_info "this is the first Mac: nothing to re-encrypt"
   else
-    log_info "on an enrolled Mac run: make secrets-add-machine HOST=$host"
+    if [ "${STD_OWNER_FROM:-}" = bootstrap ]; then
+      log_info "To unlock existing files here, run: bootstrap.sh secrets-add-machine $GITHUB_OWNER $host --recovery-key"
+    else
+      log_info "on an enrolled Mac run: make secrets-add-machine HOST=$host"
+    fi
   fi
   if [ ! -e "$SECRETS_DIR/recipients/recovery.txt" ]; then
     log_warn "no recovery key yet: this Mac's key cannot be exported, so losing it loses every secret; run: secrets.sh recovery"
@@ -1197,8 +1223,8 @@ cmd_recovery() {
   gen_sops_yaml
   if [ -n "$(all_sops_files)" ]; then update_all_keys; fi
   commit_push "recovery key"
-  log_ok "recovery key added; every file is encrypted to it"
-  printf '\n  %s\n\n' "$key"
+  log_ok "Added the new recovery recipient to every encrypted file in this repo"
+  printf '\nPrivate recovery key (displayed once)\n  %s\n\n' "$key"
   key=""
   log_warn "write this key down now and keep it offline (paper in a safe). It is not stored anywhere and it opens every secret."
   log_info "clear this terminal's scrollback afterwards (cmd+K in Terminal.app)"
@@ -1218,7 +1244,7 @@ cmd_add_machine() {
   gen_sops_yaml
   update_all_keys
   commit_push "add machine $host"
-  log_ok "re-encrypted every file for $host"
+  log_ok "Updated file recipients so $host can decrypt with its registered keys"
 }
 
 cmd_remove_machine() {
@@ -1235,8 +1261,9 @@ cmd_remove_machine() {
   gen_sops_yaml
   update_all_keys
   commit_push "remove machine $host"
-  log_ok "$host can no longer decrypt new versions of the files"
-  log_warn "old ciphertext stays in git history: rotate every value $host could read"
+  log_ok "Removed $host from the current file recipient lists"
+  log_warn "Git history keeps old ciphertext and this update keeps the existing file data keys."
+  log_info "For a lost or compromised Mac, rotate file data keys and replace or revoke the credentials listed below."
   for p in $(projects); do
     for f in common local staging production; do
       [ -f "$SECRETS_DIR/$p/$f.env.sops" ] || continue
@@ -1293,20 +1320,33 @@ cmd_ci() {
 cmd_sync() {
   parse_args "$@"
   require_repo
-  sync_secrets force
-  log_ok "secrets repo up to date"
+  if [ -n "${STD_NO_SYNC:-}" ]; then
+    log_info "Sync skipped because STD_NO_SYNC is set"
+    return 0
+  fi
+  git_s remote get-url origin >/dev/null 2>&1 || die "No origin remote configured for the secrets checkout"
+  local branch
+  branch="$(git_s symbolic-ref --quiet --short HEAD)" || die "Check out a branch before syncing the secrets repo"
+  if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o ConnectTimeout=5 -o BatchMode=yes}" \
+    git_s pull --ff-only -q origin "$branch"; then
+    die "Could not sync $branch with origin"
+  fi
+  : >"$SECRETS_DIR/.git/project-standard-pulled"
+  log_ok "Fast-forward sync with origin/$branch completed"
 }
 
 cmd_doctor() {
   parse_args "$@"
-  local fails=0 t n
+  local fails=0 t n label
+  [ "${STD_OWNER_FROM:-}" != bootstrap ] || log_info "Required and optional tools"
   for t in sops age age-keygen jq git; do
     if command -v "$t" >/dev/null 2>&1; then log_ok "$t"; else log_err "$t not found (brew install $t)"; fails=$((fails + 1)); fi
   done
   for t in age-plugin-se gh gitleaks; do
     if command -v "$t" >/dev/null 2>&1; then log_ok "$t"; else log_warn "$t not found (brew install $t)"; fi
   done
-  if [ -r "$SE_IDENTITY" ]; then log_ok "Secure Enclave identity $SE_IDENTITY"; else log_warn "no Secure Enclave identity (make secrets-enroll)"; fi
+  [ "${STD_OWNER_FROM:-}" != bootstrap ] || log_info "Local identities and checkout"
+  if [ -r "$SE_IDENTITY" ]; then log_ok "Touch ID identity reference: $SE_IDENTITY"; else log_warn "no Secure Enclave identity (make secrets-enroll)"; fi
   if [ -n "$CI_KEY" ]; then
     log_ok "SOPS_AGE_KEY is set (CI)"
   elif command -v security >/dev/null 2>&1; then
@@ -1333,9 +1373,10 @@ cmd_doctor() {
     fi
     for t in se dev; do
       n="$(collect "$t" | grep -c . || true)"
-      if [ "$n" -gt 0 ]; then log_ok "$n $t recipient(s)"; else log_warn "no $t recipients"; fi
+      if [ "$t" = se ]; then label="Touch ID"; else label="development Keychain"; fi
+      if [ "$n" -gt 0 ]; then log_ok "Registered $label recipients: $n"; else log_warn "No $label recipients registered"; fi
     done
-    if [ -n "$(collect recovery)" ]; then log_ok "recovery recipient"; else log_warn "no recovery recipient (recipients/recovery.txt)"; fi
+    if [ -n "$(collect recovery)" ]; then log_ok "Offline recovery recipient is registered"; else log_warn "No offline recovery recipient (recipients/recovery.txt)"; fi
   else
     log_warn "no secrets repo at $SECRETS_DIR"
   fi

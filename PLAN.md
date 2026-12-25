@@ -11,6 +11,7 @@ kind: tooling
 - [ ] make setup and make doctor pass on this Mac {#project-setup}
 - [x] Secrets created with make secrets-init {#project-secrets}
 - [x] CI keys stored with make secrets-ci and the first CI run green {#project-ci}
+- [x] Update to project-standard 1.22: managed make files, workflows and command names {#standard-1-22}
 
 ## Profile {#profile}
 tech: GitHub profile README, SVG header
