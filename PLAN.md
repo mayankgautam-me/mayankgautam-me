@@ -12,6 +12,7 @@ kind: tooling
 - [x] Secrets created with make secrets-init {#project-secrets}
 - [x] CI keys stored with make secrets-ci and the first CI run green {#project-ci}
 - [x] Update to project-standard 1.22: managed make files, workflows and command names {#standard-1-22}
+- [x] Update to project-standard 1.24: managed make files and workflows {#standard-1-24}
 
 ## Profile {#profile}
 tech: GitHub profile README, SVG header
