@@ -1,7 +1,7 @@
 ---
 title: "Presence detection for silent devices, and the day it used up a database's read quota"
 description: "How I made a cloud backend notice a dead Wi-Fi device in about 35 seconds with a Durable Object, and how one rollout-order mistake turned an unread-count query into 5 million D1 reads."
-date: 2026-11-15T05:00:00+05:30
+date: 2026-03-15T10:00:00+05:30
 tags: [IoT, Cloudflare, Durable Objects, firmware, backend]
 draft: false
 ---

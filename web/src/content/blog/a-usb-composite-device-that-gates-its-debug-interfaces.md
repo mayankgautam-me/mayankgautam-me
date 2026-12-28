@@ -1,7 +1,7 @@
 ---
 title: "A USB composite device that gates its own debug interfaces"
 description: "How an STM32F042 USB bridge shows or hides CMSIS-DAP, DFU and two serial ports on the main MCU's command, and the fail-safe rules that keep a blank chip reachable."
-date: 2026-11-15T06:00:00+05:30
+date: 2026-04-08T10:00:00+05:30
 tags: [USB, STM32, embedded, firmware, security]
 draft: false
 ---

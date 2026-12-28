@@ -1,7 +1,7 @@
 ---
 title: "A secure channel between a browser and a device over USB serial"
 description: "How I built an encrypted, authenticated link between a web dashboard and a Cortex-M device over a USB CDC port with ECDH, HKDF and AES-GCM, and the bug classes I fixed along the way."
-date: 2026-11-15T08:00:00+05:30
+date: 2026-05-26T10:00:00+05:30
 tags: [embedded, security, WebCrypto, nRF91, protocols]
 draft: false
 ---

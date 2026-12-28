@@ -1,7 +1,7 @@
 ---
 title: "Budgeting LED current so a USB device does not brown out"
 description: "How I cap the current of 35 addressable LEDs on a USB desk controller, frame by frame, with the arithmetic for two board revisions and the mistake that made the lights pulse."
-date: 2026-11-15T10:00:00+05:30
+date: 2026-06-19T10:00:00+05:30
 tags: [embedded, firmware, power, LEDs, USB]
 draft: false
 ---

@@ -1,7 +1,7 @@
 ---
 title: "Cheap durable ingest of small frames with a Durable Object"
 description: "How batching 20 ms audio frames into one SQLite row per second, then one R2 object per ten seconds, kept an ack meaning durable at about a penny an hour."
-date: 2026-11-15T03:00:00+05:30
+date: 2026-01-26T10:00:00+05:30
 tags: [Cloudflare, Durable Objects, streaming, cost]
 draft: false
 ---

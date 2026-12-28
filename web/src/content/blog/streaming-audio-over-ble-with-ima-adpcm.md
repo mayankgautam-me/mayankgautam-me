@@ -1,7 +1,7 @@
 ---
 title: "Streaming 16 kHz audio over BLE with IMA ADPCM"
 description: "The bandwidth math, block framing and measurements behind sending speech from a small BLE board at 64 kbps, with every block decodable on its own."
-date: 2026-11-15T11:00:00+05:30
+date: 2026-07-13T10:00:00+05:30
 tags: [BLE, firmware, audio, embedded]
 draft: false
 ---

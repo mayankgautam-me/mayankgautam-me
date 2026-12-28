@@ -1,7 +1,7 @@
 ---
 title: "Matching LTE and GNSS chip antennas with a NanoVNA: what worked and what lied"
 description: "Measurements from matching two chip antennas on a small 6-layer tracker board: how I calibrated, which readings I trusted, and four things that made the NanoVNA lie."
-date: 2026-11-15T09:00:00+05:30
+date: 2026-10-17T10:00:00+05:30
 tags: [RF, antenna, NanoVNA, LTE, GNSS]
 draft: false
 ---

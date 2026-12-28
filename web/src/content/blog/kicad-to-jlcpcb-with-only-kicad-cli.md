@@ -1,7 +1,7 @@
 ---
 title: "From KiCad to JLCPCB with only kicad-cli"
 description: "A tag-driven release pipeline that gates on ERC and DRC, builds Gerbers, BOM and CPL in JLCPCB's format, and refuses to run while KiCad has the board open."
-date: 2026-11-15T04:00:00+05:30
+date: 2026-02-19T10:00:00+05:30
 tags: [KiCad, JLCPCB, PCB, automation, kicad-cli]
 draft: false
 ---

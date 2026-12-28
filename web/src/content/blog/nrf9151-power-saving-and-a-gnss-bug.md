@@ -1,7 +1,7 @@
 ---
 title: "nRF9151 power saving with PSM, eDRX and RAI, and a GNSS bug that looked like a bad antenna"
 description: "How I configured an nRF9151 battery tracker for LTE-M and NB-IoT power saving, what the network actually grants, and why GNSS failed like an antenna mismatch until one AT line fixed it."
-date: 2026-11-15T07:00:00+05:30
+date: 2026-05-02T10:00:00+05:30
 tags: [nRF9151, LTE-M, NB-IoT, GNSS, Zephyr]
 draft: false
 ---

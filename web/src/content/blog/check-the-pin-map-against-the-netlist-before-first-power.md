@@ -1,7 +1,7 @@
 ---
 title: "Check the pin map against the netlist before first power"
 description: "Firmware generated for a vendor evaluation board is wrong for your own board in ways that can hurt it; this is how I audit pins and analog constants against the netlist before the first power-on."
-date: 2026-11-15T02:00:00+05:30
+date: 2026-01-02T10:00:00+05:30
 tags: [firmware, hardware, bring-up, STM32, nRF52]
 draft: false
 ---
